@@ -1,23 +1,22 @@
 import io
-import math
+import os
+import sys
 import unittest
 import pandas as pd
-import sys
-import os
 
-# Ensure project modules are importable
+# Ensure project root is importable
 current_dir = os.path.dirname(os.path.abspath(__file__))
 project_root = os.path.dirname(current_dir)
-api_dir = os.path.join(project_root, "api")
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
-if api_dir not in sys.path:
-    sys.path.insert(0, api_dir)
 
-try:
-    from api.analysis import analyze_genetic_bottleneck, AnalysisValidationError, is_blank_call, sanitize_allele
-except ImportError:
-    from analysis import analyze_genetic_bottleneck, AnalysisValidationError, is_blank_call, sanitize_allele
+from core.analysis import (
+    analyze_genetic_bottleneck,
+    AnalysisValidationError,
+    is_blank_call,
+    sanitize_allele,
+    validate_csv_headers,
+)
 
 
 class TestEcoGenAnalysis(unittest.TestCase):
@@ -31,6 +30,8 @@ class TestEcoGenAnalysis(unittest.TestCase):
         self.assertTrue(is_blank_call("   "))
         self.assertTrue(is_blank_call("NA"))
         self.assertTrue(is_blank_call("na"))
+        self.assertTrue(is_blank_call("N/A"))
+        self.assertTrue(is_blank_call("n/a"))
         self.assertTrue(is_blank_call("NaN"))
         self.assertTrue(is_blank_call("null"))
         self.assertTrue(is_blank_call("."))
@@ -57,28 +58,6 @@ class TestEcoGenAnalysis(unittest.TestCase):
         - Loci: 5
         - Status: WARNING
         """
-        # Construct synthetic dataset with exact reference statistical properties:
-        # 4 loci with allele partition [36, 14, 8, 1, 1] (sum sq = 1558, He = 1 - 1558/3600 = 0.567222...) and 11 hets each
-        # 1 locus with allele partition [44, 10, 4, 2] (sum sq = 2056, He = 1 - 2056/3600 = 0.428888...) and 10 hets
-        # Mean He = (4 * 0.5672222... + 0.4288888...) / 5 = 0.5395555... -> 0.5396
-        # Total hets = 11*4 + 10 = 54. Mean Ho = 54 / 150 = 0.3600
-        # Fis = (0.5395555... - 0.36) / 0.5395555... = 0.3327845... -> 0.3328
-
-        # Locus 1-4 generator:
-        # Alleles: 36 of '100', 14 of '102', 8 of '104', 1 of '106', 1 of '108'
-        # 19 homozygotes: 14 (100, 100), 3 (102, 102), 2 (104, 104) -> 28 '100', 6 '102', 4 '104'
-        # 11 heterozygotes using remaining: 8 '100', 8 '102', 4 '104', 1 '106', 1 '108'
-        locus1_4_pairs = (
-            [("100", "100")] * 14 +
-            [("102", "102")] * 3 +
-            [("104", "104")] * 2 +
-            [
-                ("100", "102"), ("100", "102"), ("100", "102"), ("100", "102"),
-                ("100", "102"), ("100", "102"), ("100", "102"), ("100", "102"),
-                ("104", "106"), ("104", "108"), ("104", "104") # wait: ("104","104") is hom, let's fix hets:
-            ]
-        )
-        # Let's cleanly construct exact genotypes:
         def build_locus1_pairs():
             # 19 homozygotes:
             # 14 '100'x'100' (28 '100'), 3 '102'x'102' (6 '102'), 2 '104'x'104' (4 '104')
@@ -141,10 +120,6 @@ Ind_4,102,102,NA,202
         df = pd.read_csv(io.StringIO(csv_data), dtype=str)
         res = analyze_genetic_bottleneck(df)
 
-        # Locus1 has 3 valid samples: Ind_1 (100,102 het), Ind_3 (100,100 hom), Ind_4 (102,102 hom)
-        # Ho for Locus1 = 1 / 3 = 0.3333
-        # Locus2 has 3 valid samples: Ind_1 (200,200 hom), Ind_2 (200,202 het), Ind_3 (200,202 het)
-        # Ho for Locus2 = 2 / 3 = 0.6667
         self.assertEqual(res["summary"]["sample_count"], 4)
         self.assertEqual(res["summary"]["locus_count"], 2)
         locus1 = next(l for l in res["loci"] if l["locus"] == "Locus1")
@@ -155,7 +130,7 @@ Ind_4,102,102,NA,202
         self.assertEqual(locus2["missing_count"], 1)
 
     def test_empty_locus_error(self):
-        """Verify that a locus with 0 complete genotype calls raises a 400 error."""
+        """Verify that a locus with 0 complete genotype calls raises a validation error."""
         csv_data = """Individual_ID,Locus1_A1,Locus1_A2,Locus2_A1,Locus2_A2
 Ind_1,100,102,NA,NA
 Ind_2,100,100,NA,200
@@ -177,6 +152,12 @@ Ind_2,102,200,202
             analyze_genetic_bottleneck(df)
         self.assertIn("missing required partner column", str(ctx.exception).lower())
 
+    def test_duplicate_locus_columns_error(self):
+        """Verify raw header validation catches duplicate locus columns before pandas renames them."""
+        with self.assertRaises(AnalysisValidationError) as ctx:
+            validate_csv_headers(["Individual_ID", "Locus1_A1", "Locus1_A2", "Locus1_A1", "Locus1_A2"])
+        self.assertIn("duplicate column", str(ctx.exception).lower())
+
     def test_no_locus_columns_error(self):
         """Verify error when no locus pairs exist."""
         csv_data = """Individual_ID,Age,Population
@@ -196,10 +177,6 @@ Ind_2,30,South
 
     def test_bottleneck_critical_classification(self):
         """Verify Ho > He produces CRITICAL status (red)."""
-        # Create a population with extreme heterozygote excess
-        # 10 individuals, all heterozygous (100, 102)
-        # Ho = 1.0. Allele frequencies: p_100 = 0.5, p_102 = 0.5. He = 1 - (0.25 + 0.25) = 0.5.
-        # Ho (1.0) > He (0.5) => CRITICAL
         data = {
             "Individual_ID": [f"Ind_{i}" for i in range(10)],
             "Locus1_A1": ["100"] * 10,
@@ -215,13 +192,6 @@ Ind_2,30,South
 
     def test_stable_classification(self):
         """Verify HWE population produces STABLE status (green)."""
-        # Hardy Weinberg proportions: p = 0.5, q = 0.5
-        # Expected: 25% AA, 50% Aa, 25% aa
-        # For 20 individuals: 5 (100, 100), 10 (100, 102), 5 (102, 102)
-        # Ho = 10 / 20 = 0.5. Pooled alleles: 20 of '100', 20 of '102'. p = 0.5, q = 0.5.
-        # He = 1 - (0.25 + 0.25) = 0.5.
-        # Fis = (0.5 - 0.5) / 0.5 = 0.0 <= 0.15.
-        # Ho <= He and Fis <= 0.15 => STABLE
         pairs = [("100", "100")] * 5 + [("100", "102")] * 10 + [("102", "102")] * 5
         data = {
             "Individual_ID": [f"Ind_{i}" for i in range(20)],
@@ -233,6 +203,23 @@ Ind_2,30,South
         self.assertEqual(res["status"], "STABLE")
         self.assertEqual(res["color"], "green")
         self.assertAlmostEqual(res["summary"]["fis"], 0.0, places=4)
+
+    def test_exact_hwe_float_tie_not_critical(self):
+        """Verify IEEE 754 rounding noise on exact Ho == He (N=25, p=0.2, q=0.8) stays STABLE."""
+        # 8 (A,B) + 1 (A,A) + 16 (B,B) => N=25, 10 A & 40 B alleles
+        # Exact Ho = 8/25 = 0.32, exact He = 1 - (0.2^2 + 0.8^2) = 0.32 (0.31999999999999984 in IEEE 754 float)
+        pairs = [("A", "B")] * 8 + [("A", "A")] * 1 + [("B", "B")] * 16
+        data = {
+            "Individual_ID": [f"Ind_{i}" for i in range(25)],
+            "Locus1_A1": [p[0] for p in pairs],
+            "Locus1_A2": [p[1] for p in pairs],
+        }
+        df = pd.DataFrame(data)
+        res = analyze_genetic_bottleneck(df)
+        self.assertEqual(res["status"], "STABLE")
+        self.assertEqual(res["color"], "green")
+        self.assertEqual(res["summary"]["fis"], 0.0)
+        self.assertEqual(res["summary"]["fis_display"], "0.0000")
 
     def test_monomorphic_locus_fis_null(self):
         """Verify that when He == 0, Fis is returned as None (JSON null) and displayed as N/A."""
