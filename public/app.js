@@ -75,7 +75,9 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       // If response is not ok or not JSON
       healthDot.className = 'w-2 h-2 rounded-full bg-amber-400 mr-1.5';
-      healthText.textContent = `Backend: HTTP ${res.status}`;
+      healthText.textContent = res.ok
+        ? `Backend: Unexpected response (HTTP ${res.status})`
+        : `Backend: HTTP ${res.status}`;
     } catch (err) {
       healthDot.className = 'w-2 h-2 rounded-full bg-red-400 mr-1.5';
       healthText.textContent = 'Backend: Unreachable';
@@ -163,7 +165,7 @@ document.addEventListener('DOMContentLoaded', () => {
     metricLoci.textContent = summary.locus_count !== undefined ? summary.locus_count : '--';
 
     // Populate Per-Locus Table
-    locusTableBody.innerHTML = '';
+    locusTableBody.replaceChildren();
     const loci = data.loci || [];
     if (loci.length === 0) {
       const row = document.createElement('tr');
@@ -210,12 +212,22 @@ document.addEventListener('DOMContentLoaded', () => {
     announce(`Analysis complete. Status: ${status}. Mean Ho: ${metricHo.textContent}, Mean He: ${metricHe.textContent}, Fis: ${metricFis.textContent}.`);
   }
 
+  function clearSelectedFile() {
+    currentSelectedFile = null;
+    fileInput.value = '';
+    selectedFileName.textContent = '';
+    selectedFileSize.textContent = '';
+    selectedFileInfo.classList.add('hidden');
+    selectedFileInfo.classList.remove('flex');
+  }
+
   // Validate file selection before submission
   function handleFileSelected(file) {
     if (!file) return;
 
     // Check extension
     if (!file.name.toLowerCase().endsWith('.csv')) {
+      clearSelectedFile();
       showError({
         title: 'Invalid File Extension',
         message: `The file "${file.name}" is not a CSV file. EcoGen Diagnostics requires a .csv file format.`,
@@ -226,6 +238,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Check file size
     if (file.size === 0) {
+      clearSelectedFile();
       showError({
         title: 'Empty File',
         message: `The file "${file.name}" is 0 bytes and contains no data.`,
@@ -235,6 +248,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (file.size > MAX_FILE_SIZE_BYTES) {
+      clearSelectedFile();
       showError({
         title: 'File Exceeds Upload Limit',
         message: `File size (${formatBytes(file.size)}) exceeds the maximum allowed size of 4 MB.`,
@@ -319,7 +333,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         let diagnosticNextStep = 'Check Vercel deployment configuration, API rewrites, and serverless function logs.';
         if (status === 404) {
-          diagnosticNextStep = 'The /api/upload endpoint returned 404 Not Found. Ensure vercel.json includes a rewrite routing /api/(.*) to api/index.py, and that the Python function deployed successfully.';
+          diagnosticNextStep = 'The /api/upload endpoint returned 404 Not Found. Ensure vercel.json includes a rewrite routing /api/(.*) to /api?path=$1 (without a .py extension), and that the Python function in api/index.py deployed successfully.';
         } else if (status === 405) {
           diagnosticNextStep = 'The server returned 405 Method Not Allowed. Ensure the /api/upload endpoint in api/index.py explicitly allows POST requests.';
         } else if (status === 413) {

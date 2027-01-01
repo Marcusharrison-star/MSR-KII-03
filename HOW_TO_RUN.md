@@ -27,18 +27,20 @@ The directory structure:
 ecogen-diagnostics/
 ├── api/
 │   ├── __init__.py
-│   ├── analysis.py        # Core genetics calculation engine & CSV validation
 │   └── index.py           # Vercel Flask entrypoint exporting `app`
+├── core/
+│   ├── __init__.py
+│   └── analysis.py        # Core genetics calculation engine & CSV validation
 ├── public/
 │   ├── index.html         # Responsive, accessible single-page interface
 │   ├── app.js             # Client controller with safe parsing & error states
 │   └── style.css          # Theme styling, focus states & reduced-motion support
 ├── tests/
 │   ├── test_analysis.py   # Unit tests for calculations, missing calls & edge cases
-│   └── test_api.py        # Integration tests for /api/health and /api/upload
+│   └── test_api.py        # Integration tests for /api/health, /api/upload & routing
 ├── requirements.txt       # Pinned dependencies (Flask==3.0.3, pandas==2.2.2, Werkzeug==3.0.3)
-├── vercel.json            # Vercel route rewrites (destination: /api)
-├── run_tests.py           # Unified test runner
+├── vercel.json            # Vercel output directory, excludeFiles & /api?path=$1 rewrite
+├── run_tests.py           # Unified test runner (exits non-zero if tests are missing)
 ├── README.md              # Project documentation
 └── HOW_TO_RUN.md          # Setup & execution guide
 ```
@@ -82,14 +84,16 @@ Run the test suite to verify the calculation engine and API endpoints:
 python run_tests.py
 ```
 
-All 17 tests verify:
+All 23 tests verify:
 - Allele pooling and per-locus $H_o$ and $H_e$ calculations
+- IEEE 754 floating-point exact-tie guard ($H_o = H_e$ stays `STABLE`, not false `CRITICAL`)
 - Missing-call pairwise omission and empty-locus rejection
+- Duplicate locus column detection, UTF-8 BOM stripping, and invalid UTF-8 rejection
 - Missing partner column rejection (HTTP 400)
 - Global mean $H_o$, $H_e$, and $F_{is}$ calculation
 - Monomorphic zero-heterozygosity edge case handling ($F_{is} \to \text{null}$, rendered as `N/A`)
 - Classification logic (`CRITICAL` [red], `WARNING` [yellow], `STABLE` [green])
-- Health check endpoint (`GET /api/health`) and upload endpoint (`POST /api/upload`)
+- Health check endpoint (`GET /api/health`), upload endpoint (`POST /api/upload`), and rewritten `?path=` routing (`404`/`405`)
 
 ---
 
@@ -134,14 +138,21 @@ http://127.0.0.1:5000
 
 ## 6. Deploying to Vercel
 
-The repository is pre-configured for Vercel deployment with `vercel.json` routing `/api/(.*)` to `/api` (avoiding the `.py` static path issue):
+The repository is pre-configured for Vercel deployment with `vercel.json` routing `/api/(.*)` to `/api?path=$1` (avoiding the `.py` static path issue while preserving the requested subpath):
 
 ```json
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "outputDirectory": "public",
+  "functions": {
+    "api/**/*.py": {
+      "excludeFiles": "{tests/**,public/**}"
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api"
+      "destination": "/api?path=$1"
     }
   ]
 }

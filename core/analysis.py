@@ -4,19 +4,23 @@ from collections import Counter
 from typing import Dict, Any, List, Tuple
 import pandas as pd
 
+
 class AnalysisValidationError(ValueError):
     """Raised when CSV structure or data violates validation rules."""
     pass
 
+
 LOCUS_PAIR_REGEX = re.compile(r"^Locus(\d+)_A([12])$", re.IGNORECASE)
 LOCUS_ANY_ALLELE_REGEX = re.compile(r"^Locus(\d+)_A(\d+)$", re.IGNORECASE)
+
 
 def is_blank_call(val: Any) -> bool:
     """Determine whether an allele call is missing or blank."""
     if val is None or pd.isna(val):
         return True
     s = str(val).strip()
-    return s == "" or s.lower() in ("na", "nan", "null", "none", ".", "-9", "-999")
+    return s == "" or s.lower() in ("na", "n/a", "nan", "null", "none", ".", "-9", "-999")
+
 
 def sanitize_allele(val: Any) -> str:
     """Treat allele labels consistently as categorical strings, preserving exact label text."""
@@ -27,11 +31,12 @@ def sanitize_allele(val: Any) -> str:
         s = s[:-2]
     return s
 
+
 def identify_locus_columns(columns: List[str]) -> List[Tuple[int, str, str]]:
     """
     Identifies and validates diploid locus column pairs.
     Returns sorted list of tuples: (locus_number, col_A1, col_A2).
-    Rejects missing partner columns or malformed locus pairs.
+    Rejects missing partner columns, duplicate locus columns, or malformed locus pairs.
     """
     locus_map: Dict[int, Dict[int, str]] = {}
 
@@ -82,17 +87,26 @@ def identify_locus_columns(columns: List[str]) -> List[Tuple[int, str, str]]:
 
     return validated_pairs
 
+
+def validate_csv_headers(columns: List[str]) -> List[Tuple[int, str, str]]:
+    """
+    Validate raw CSV header names before pandas deduplicates repeated column names
+    (e.g., renaming a second 'Locus1_A1' to 'Locus1_A1.1').
+    """
+    return identify_locus_columns(columns)
+
+
 def analyze_genetic_bottleneck(df: pd.DataFrame) -> Dict[str, Any]:
     """
     Performs diploid population genetics screening analysis on the provided DataFrame.
-    
+
     Calculations:
     - For each locus:
         - Ho: fraction of complete individuals whose two alleles differ.
         - He: 1 - sum(p_i ** 2), where p_i is allele frequency after pooling both allele columns.
     - Global mean Ho and He averaged equally across loci.
     - Global Fis: (He - Ho) / He. If He == 0, Fis is None (displayed as 'N/A').
-    
+
     Classification Order:
     1. If Ho > He: CRITICAL (red) - Possible recent bottleneck screening pattern.
     2. Else if Fis > 0.15: WARNING (yellow) - Heterozygosity deficit / inbreeding / isolation.
@@ -165,9 +179,14 @@ def analyze_genetic_bottleneck(df: pd.DataFrame) -> Dict[str, Any]:
     mean_ho = sum(locus_ho_values) / num_loci
     mean_he = sum(locus_he_values) / num_loci
 
+    # Guard against IEEE 754 rounding noise on mathematically equal Ho == He
+    ho_equals_he = math.isclose(mean_ho, mean_he, abs_tol=1e-12)
+
     # Calculate Fis using global mean Ho and He
     if mean_he == 0.0 or math.isclose(mean_he, 0.0, abs_tol=1e-12):
         fis = None
+    elif ho_equals_he:
+        fis = 0.0
     else:
         raw_fis = (mean_he - mean_ho) / mean_he
         if math.isnan(raw_fis) or math.isinf(raw_fis):
@@ -175,11 +194,20 @@ def analyze_genetic_bottleneck(df: pd.DataFrame) -> Dict[str, Any]:
         else:
             fis = float(raw_fis)
 
+    if fis is None:
+        rounded_fis = None
+        fis_display = "N/A"
+    else:
+        rounded_fis = round(fis, 4)
+        if rounded_fis == 0.0:
+            rounded_fis = 0.0
+        fis_display = f"{rounded_fis:.4f}"
+
     # Classification logic strictly in required order:
-    # 1. If Ho > He: CRITICAL (red)
+    # 1. If Ho > He (beyond float tolerance): CRITICAL (red)
     # 2. Else if Fis > 0.15: WARNING (yellow)
     # 3. Else: STABLE (green)
-    if mean_ho > mean_he:
+    if not ho_equals_he and mean_ho > mean_he:
         status = "CRITICAL"
         color = "red"
         verdict = (
@@ -193,16 +221,15 @@ def analyze_genetic_bottleneck(df: pd.DataFrame) -> Dict[str, Any]:
         status = "WARNING"
         color = "yellow"
         verdict = (
-            f"Heterozygosity deficit observed (Fis = {fis:.4f} > 0.15). "
+            f"Heterozygosity deficit observed (Fis = {fis_display} > 0.15). "
             "This indicates high homozygosity, which is consistent with inbreeding, population substructure "
             "(Wahlund effect), or demographic isolation and habitat fragmentation."
         )
     else:
         status = "STABLE"
         color = "green"
-        fis_text = f"Fis = {fis:.4f}" if fis is not None else "Fis = N/A"
         verdict = (
-            f"Population genotype proportions align with baseline expectations ({fis_text} <= 0.15, Ho <= He). "
+            f"Population genotype proportions align with baseline expectations (Fis = {fis_display} <= 0.15, Ho <= He). "
             "This pattern is consistent with genetic equilibrium under this screening rule. "
             "Note: A simple summary threshold cannot definitively prove equilibrium or rule out subtle demographic or conservation concerns."
         )
@@ -221,8 +248,8 @@ def analyze_genetic_bottleneck(df: pd.DataFrame) -> Dict[str, Any]:
             "locus_count": num_loci,
             "ho": round(mean_ho, 4),
             "he": round(mean_he, 4),
-            "fis": round(fis, 4) if fis is not None else None,
-            "fis_display": f"{round(fis, 4):.4f}" if fis is not None else "N/A"
+            "fis": rounded_fis,
+            "fis_display": fis_display
         },
         "verdict": verdict,
         "disclaimer": disclaimer,

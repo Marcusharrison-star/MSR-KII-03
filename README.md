@@ -19,10 +19,10 @@ Previous deployments showed the error message:
 4. **Function Invocation Failures**: If dependencies were misconfigured or the Python entrypoint failed to initialize (e.g. calling blocking `app.run()`), Vercel returned an HTML `500 Internal Server Error` page, triggering the same parse failure.
 
 ### The Fix
-1. **Correct Vercel Rewrite Destination (`vercel.json`)**: Configured `"destination": "/api"` (omitting the `.py` extension) so that Vercel routes `/api/(.*)` directly to the serverless function handler in `api/index.py`. Static assets remain in `public/`.
+1. **Correct Vercel Rewrite Destination (`vercel.json`)**: Configured `"destination": "/api?path=$1"` (omitting the `.py` extension) along with `"outputDirectory": "public"` and `excludeFiles` so that Vercel routes `/api/(.*)` to `api/index.py` while preserving the requested subpath (`health`, `upload`, or returning `404` for unknown routes). Shared analysis code lives in `core/analysis.py` so Vercel does not treat it as a separate serverless function route.
 2. **Resilient Flask Routing (`api/index.py`)**:
-   - Supports `/api/upload`, `/upload`, `/api/health`, `/health`, and root `/api` routes.
-   - Includes a catch-all subpath handler ensuring all POST requests route to analysis and GET requests route to health check.
+   - Supports `/api/upload`, `/upload`, `/api/health`, `/health`, and Vercel-rewritten `/api?path=<subpath>` routes.
+   - Returns JSON `404` for unknown subpaths and `405` for wrong HTTP methods instead of shadowing them as health/upload requests.
    - Clean WSGI `app` export without blocking `app.run()`.
    - Global JSON error handlers for HTTP 400, 404, 405, 413, and 500.
 3. **Robust Frontend Response Inspection (`public/app.js`)**:
@@ -94,7 +94,7 @@ pip install -r requirements.txt
 ```
 
 ### Running Tests
-Execute the comprehensive test suite (17 tests covering math, missing calls, validations, and API routes):
+Execute the comprehensive test suite (23 tests covering math, float precision ties, missing calls, duplicate/BOM/UTF-8 validations, and API routes):
 ```bash
 python3 run_tests.py
 ```
@@ -112,10 +112,17 @@ python3 -c "from api.index import app; app.run(host='127.0.0.1', port=5000, debu
 In `vercel.json`:
 ```json
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "outputDirectory": "public",
+  "functions": {
+    "api/**/*.py": {
+      "excludeFiles": "{tests/**,public/**}"
+    }
+  },
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api"
+      "destination": "/api?path=$1"
     }
   ]
 }
